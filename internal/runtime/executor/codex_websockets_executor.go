@@ -85,6 +85,9 @@ func (e *CodexAutoExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth
 	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
 		return cliproxyexecutor.Response{}, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
 	}
+	if cliproxyexecutor.CodexHTTPFallback(ctx) {
+		e.wsExec.CloseExecutionSession(executionSessionIDFromOptions(opts))
+	}
 	return e.httpExec.Execute(ctx, auth, req, opts)
 }
 
@@ -97,6 +100,9 @@ func (e *CodexAutoExecutor) ExecuteStream(ctx context.Context, auth *cliproxyaut
 	}
 	if cliproxyexecutor.RequiredUpstreamWebsocket(ctx) {
 		return nil, cliproxyexecutor.NewUpstreamWebsocketReplayRequiredError()
+	}
+	if cliproxyexecutor.CodexHTTPFallback(ctx) {
+		e.wsExec.CloseExecutionSession(executionSessionIDFromOptions(opts))
 	}
 	return e.httpExec.ExecuteStream(ctx, auth, req, opts)
 }
@@ -144,7 +150,7 @@ func (e *CodexAutoExecutor) UpstreamDisconnectChan(sessionID string) <-chan erro
 }
 
 func codexShouldUseWebsockets(ctx context.Context, auth *cliproxyauth.Auth, opts cliproxyexecutor.Options) bool {
-	if isCodexOpenAIImageRequest(opts) {
+	if cliproxyexecutor.CodexHTTPFallback(ctx) || isCodexOpenAIImageRequest(opts) {
 		return false
 	}
 	if cliproxyexecutor.DownstreamWebsocket(ctx) {
