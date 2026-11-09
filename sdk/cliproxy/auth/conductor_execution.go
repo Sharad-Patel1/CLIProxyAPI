@@ -29,6 +29,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/capture"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	cliproxysession "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/session"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
@@ -451,6 +452,7 @@ func isOpenAIImageExecutionOptions(opts cliproxyexecutor.Options) bool {
 func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
 	scope := m.beginInFlight("")
 	defer func() { scope.end() }()
+	ctx = capture.Invocation(ctx, req.Model)
 	ctx = cliproxyexecutor.WithRequestProxyURL(ctx, opts.ProxyURL)
 	req, opts = cliproxysession.Enrich(req, opts)
 	ctx = WithCodexClientRequest(ctx, isOpenAIImageExecutionOptions(opts) || IsCodexClientRequest(ctx, opts.Headers))
@@ -653,6 +655,7 @@ func (m *Manager) Execute(ctx context.Context, providers []string, req cliproxye
 func (m *Manager) ExecuteCount(ctx context.Context, providers []string, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
 	scope := m.beginInFlight("")
 	defer func() { scope.end() }()
+	ctx = capture.Invocation(ctx, req.Model)
 	ctx = cliproxyexecutor.WithRequestProxyURL(ctx, opts.ProxyURL)
 	ctx = context.WithValue(ctx, countRequestContextKey{}, true)
 	req, opts = cliproxysession.Enrich(req, opts)
@@ -751,6 +754,7 @@ func (m *Manager) ExecuteStream(ctx context.Context, providers []string, req cli
 			scope = nil
 		}
 	}()
+	ctx = capture.Invocation(ctx, req.Model)
 	ctx = cliproxyexecutor.WithRequestProxyURL(ctx, opts.ProxyURL)
 	req, opts = cliproxysession.Enrich(req, opts)
 	ctx = WithCodexClientRequest(ctx, isOpenAIImageExecutionOptions(opts) || IsCodexClientRequest(ctx, opts.Headers))
@@ -1980,7 +1984,7 @@ func (m *Manager) executeMixedOnce(ctx context.Context, providers []string, req 
 		entry := logEntryWithRequestID(ctx)
 		debugLogAuthSelection(entry, auth, provider, routeModel)
 		tried[auth.ID] = struct{}{}
-		execCtx := ctx
+		execCtx := capture.Selection(ctx, provider, auth.ID)
 		execCtx = m.WithAuthTransport(execCtx, auth)
 		execCtx = m.withAntigravityModelState(execCtx, auth)
 		execCtx = contextWithRequestedModelAlias(execCtx, pickOpts, routeModel)
@@ -2340,7 +2344,7 @@ func (m *Manager) executeCountMixedOnce(ctx context.Context, providers []string,
 		entry := logEntryWithRequestID(ctx)
 		debugLogAuthSelection(entry, auth, provider, routeModel)
 		tried[auth.ID] = struct{}{}
-		execCtx := ctx
+		execCtx := capture.Selection(ctx, provider, auth.ID)
 		execCtx = m.WithAuthTransport(execCtx, auth)
 		execCtx = m.withAntigravityModelState(execCtx, auth)
 		execCtx = contextWithRequestedModelAlias(execCtx, pickOpts, routeModel)
@@ -2842,7 +2846,7 @@ func (m *Manager) executeStreamMixedOnce(ctx context.Context, providers []string
 			}
 		}
 		tried[auth.ID] = struct{}{}
-		execCtx := ctx
+		execCtx := capture.Selection(ctx, provider, auth.ID)
 		releaseAttempt := func() {}
 		if selection != nil {
 			var errBind error
@@ -4743,6 +4747,8 @@ func syncMetadataSessionToContext(ctx context.Context, metadata map[string]any) 
 		}
 	}
 	canonicalID = strings.TrimSpace(canonicalID)
+	parentSessionID, _ := metadata[cliproxyexecutor.ParentSessionIDMetadataKey].(string)
+	ctx = capture.Workflow(ctx, canonicalID, parentSessionID)
 	if canonicalID == "" {
 		clientMeta := logging.GetClientRequestMetadata(ctx)
 		if clientMeta.SessionID != "" || clientMeta.ParentSessionID != "" || clientMeta.NodeKind != "" || clientMeta.IsFork || clientMeta.IsCompaction {
