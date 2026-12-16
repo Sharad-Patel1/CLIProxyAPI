@@ -292,3 +292,47 @@ func TestManager_MarkResult_ResultPolicy_ConcurrentSafety(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestCanceledStreamRetainsZeroOutputFailureWithoutCooldown(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		err    error
+		record bool
+	}{
+		{"zero output", &Error{HTTPStatus: http.StatusBadGateway, Code: ErrorCodeTransientTransport}, true},
+		{"unclassified gateway error", &Error{HTTPStatus: http.StatusBadGateway}, false},
+		{"pre-HTTP failure", &Error{Code: ErrorCodeTransientTransport}, false},
+		{"caller canceled", context.Canceled, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hook := &recordingHook{}
+			manager := NewManager(nil, nil, hook)
+			auth, err := manager.Register(t.Context(), &Auth{ID: t.Name(), Provider: "aistudio", Status: StatusActive})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The client consumed the translated error event and disconnected
+			// before the conductor read the executor's terminal error.
+			remaining := make(chan cliproxyexecutor.StreamChunk, 1)
+			remaining <- cliproxyexecutor.StreamChunk{Err: tc.err}
+			close(remaining)
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			stream := manager.wrapStreamResult(ctx, auth, auth.Provider, "model", "model", nil, nil, remaining, OAuthModelAliasResult{}, false, cliproxyexecutor.Options{}, manager.nextExecutionSeq())
+			for range stream.Chunks {
+				t.Fatal("forwarded a chunk after cancellation")
+			}
+			result := hook.lastResult.Load()
+			if (result != nil) != tc.record {
+				t.Fatalf("recorded result = %v, want %t", result, tc.record)
+			}
+			if result != nil && (result.Success || result.Error == nil || result.Error.Code != ErrorCodeTransientTransport) {
+				t.Fatalf("unexpected outcome: %+v", result)
+			}
+			current, ok := manager.GetByID(auth.ID)
+			if !ok || current.Unavailable || !current.NextRetryAfter.IsZero() {
+				t.Fatal("cancellation removed or cooled the credential")
+			}
+		})
+	}
+}
