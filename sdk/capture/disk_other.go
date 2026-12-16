@@ -2,5 +2,5 @@
 
 package capture
 
-// The deployment is Linux. Other targets retain the spool size ceiling.
+// Non-Linux targets enforce the spool size ceiling without a free-space reserve.
 func checkFreeSpace(string) error { return nil }

@@ -164,19 +164,21 @@ func (s *Stream) Attributes(metadata map[string]string) {
 // Frame observes exactly one complete message and whether its write succeeded.
 // The raw provider response ID remains the authority for invocation attribution.
 func Frame(ctx context.Context, boundary string, provider string, payload []byte, err error) {
+	value := from(ctx)
+	if value == nil {
+		return
+	}
 	if len(payload) == 0 && err != nil {
-		if value := from(ctx); value != nil {
-			value.recorder.submit(observation{kind: "websocket.end", request: value.request, invocation: value.invocation,
-				metadata: map[string]string{"boundary": boundary, "provider": provider, "error_type": "TransportError"}})
-			value.recorder.submit(observation{kind: "websocket.checkpoint", request: value.request, invocation: value.invocation,
-				metadata: map[string]string{"boundary": boundary}})
-		}
+		value.recorder.submit(observation{kind: "websocket.end", request: value.request, invocation: value.invocation,
+			metadata: map[string]string{"boundary": boundary, "provider": provider, "error_type": "TransportError"}})
+		value.recorder.submit(observation{kind: "websocket.checkpoint", request: value.request, invocation: value.invocation,
+			metadata: map[string]string{"boundary": boundary}})
 		return
 	}
 	stream := Open(ctx, map[string]string{"boundary": boundary, "transport": "websocket", "provider": provider})
 	stream.Bytes(payload)
 	stream.End(err == nil, err)
-	if value := from(ctx); value != nil && (err != nil || boundary == "provider.response" && terminal(payload) || boundary == "client.response" && terminal(payload)) {
+	if err != nil || (boundary == "provider.response" || boundary == "client.response") && terminal(payload) {
 		value.recorder.submit(observation{kind: "websocket.checkpoint", request: value.request, invocation: value.invocation,
 			metadata: map[string]string{"boundary": boundary}})
 	}
