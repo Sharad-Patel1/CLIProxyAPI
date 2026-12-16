@@ -1,12 +1,15 @@
 package openai
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -19,6 +22,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	runtimeexecutor "github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/capture"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
@@ -30,7 +34,7 @@ type fallbackRequest struct {
 }
 
 // Exercise the actual handler, account selection, transport and SSE-to-WS bridge.
-func newHTTPFallbackFixture(t *testing.T, steering bool) (*websocket.Conn, <-chan fallbackRequest, string) {
+func newHTTPFallbackFixture(t *testing.T, steering bool, middleware ...gin.HandlerFunc) (*websocket.Conn, <-chan fallbackRequest, string) {
 	t.Helper()
 	requests := make(chan fallbackRequest, 10)
 	var responses atomic.Int32
@@ -95,6 +99,7 @@ func newHTTPFallbackFixture(t *testing.T, steering bool) (*websocket.Conn, <-cha
 	}
 	handler := NewOpenAIResponsesAPIHandler(handlers.NewBaseAPIHandlers(&cfg.SDKConfig, manager))
 	router := gin.New()
+	router.Use(middleware...)
 	router.GET("/v1/responses", handler.ResponsesWebsocket)
 	downstream := httptest.NewServer(router)
 	t.Cleanup(downstream.Close)
@@ -234,5 +239,56 @@ func TestResponsesWebsocketDuplexLargeContextReconnectsToHTTP(t *testing.T) {
 	case <-requests:
 		t.Fatal("oversized create was sent over websocket")
 	default:
+	}
+}
+
+func TestResponsesWebsocketCaptureKeepsProviderSelection(t *testing.T) {
+	dir := t.TempDir()
+	recorder := capture.NewRecorder(dir, 1<<20)
+	t.Cleanup(recorder.Close)
+	done := make(chan struct{})
+	client, _, _ := newHTTPFallbackFixture(t, false, func(c *gin.Context) {
+		defer close(done)
+		c.Next()
+	}, recorder.Middleware())
+	fallbackExchange(t, client, []byte(`{"type":"response.create","model":"fallback-model","input":[]}`), "response.completed")
+	_ = client.Close()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("handler did not finish after client disconnect")
+	}
+	recorder.Close()
+
+	var selection string
+	frames := map[string]int{}
+	files, err := filepath.Glob(filepath.Join(dir, "*.sealed"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for line := range bytes.Lines(data) {
+			record := ojson.ParseBytes(line)
+			if record.Get("kind").String() != "stream.open" || record.Get("metadata.transport").String() != "websocket" {
+				continue
+			}
+			boundary := record.Get("metadata.boundary").String()
+			frames[boundary]++
+			if strings.HasPrefix(boundary, "provider.") {
+				id := record.Get("metadata.selection_id").String()
+				if id == "" || (selection != "" && id != selection) {
+					t.Fatalf("lost provider selection on %s", boundary)
+				}
+				selection = id
+			}
+		}
+	}
+	if frames["client.request"] != 1 || frames["provider.request"] != 1 ||
+		frames["provider.response"] != 2 || frames["client.response"] != 2 {
+		t.Fatalf("unexpected captured WebSocket frames: %v", frames)
 	}
 }

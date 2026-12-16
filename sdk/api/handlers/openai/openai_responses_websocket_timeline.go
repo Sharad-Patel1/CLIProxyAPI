@@ -3,7 +3,6 @@ package openai
 import (
 	"bytes"
 	"fmt"
-	"github.com/router-for-me/CLIProxyAPI/v8/sdk/capture"
 	"io"
 	"net/http"
 	"strings"
@@ -15,6 +14,7 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
 	requestlogging "github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/capture"
 	log "github.com/sirupsen/logrus"
 )
 
