@@ -18,6 +18,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/capture"
 	cliproxyauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/proxyutil"
@@ -56,7 +57,7 @@ func (e *CodexWebsocketsExecutor) dialCodexWebsocket(ctx context.Context, auth *
 	return conn, closer, resp, err
 }
 
-func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte) error {
+func writeWebsocketPayloadMessage(ctx context.Context, provider string, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte) error {
 	provider = strings.TrimSpace(provider)
 	if provider == "" {
 		provider = "codex"
@@ -82,25 +83,26 @@ func writeWebsocketPayloadMessage(provider string, sess *codexWebsocketSession, 
 	} else {
 		log.Debugf("%s websockets: write payload completed session=%s session_object=%s bytes=%d duration=%v", provider, sessionID, sessionKind, payloadBytes, time.Since(start))
 	}
+	capture.Frame(ctx, "provider.request", provider, payload, errSend)
 	return errSend
 }
 
-func writeCodexWebsocketMessage(sess *codexWebsocketSession, conn *websocket.Conn, payload []byte) error {
-	return writeWebsocketPayloadMessage("codex", sess, conn, payload)
+func writeCodexWebsocketMessage(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, payload []byte) error {
+	return writeWebsocketPayloadMessage(ctx, "codex", sess, conn, payload)
 }
 
 // Only a request-owned socket can be closed to interrupt a blocked upload.
 // Once the write completes, the read loop handles cancellation itself.
 func writeCodexWebsocketRequest(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, closer *websocketConnectionCloser, payload []byte) error {
 	if sess == nil || !sess.ephemeral || cliproxyexecutor.DownstreamWebsocket(ctx) {
-		return writeCodexWebsocketMessage(sess, conn, payload)
+		return writeCodexWebsocketMessage(ctx, sess, conn, payload)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = closer.Close() })
 	defer stop()
-	errSend := writeCodexWebsocketMessage(sess, conn, payload)
+	errSend := writeCodexWebsocketMessage(ctx, sess, conn, payload)
 	if errCtx := ctx.Err(); errCtx != nil {
 		return errCtx
 	}
@@ -230,7 +232,8 @@ func extendCodexWebsocketReadDeadline(conn *websocket.Conn) {
 	_ = underlying.SetReadDeadline(time.Now().Add(codexResponsesWebsocketIdleTimeout))
 }
 
-func readCodexWebsocketMessage(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, readCh chan codexWebsocketRead) (int, []byte, error) {
+func readCodexWebsocketMessage(ctx context.Context, sess *codexWebsocketSession, conn *websocket.Conn, readCh chan codexWebsocketRead) (messageType int, data []byte, resultErr error) {
+	defer func() { capture.Frame(ctx, "provider.response", "codex", data, resultErr) }()
 	if sess == nil {
 		if conn == nil {
 			return 0, nil, fmt.Errorf("codex websockets executor: websocket conn is nil")

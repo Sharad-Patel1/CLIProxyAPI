@@ -266,18 +266,22 @@ func shouldRecordCanceledUpstreamError(provider string, err error) bool {
 	if retryAfterFromError(err) != nil {
 		return true
 	}
-	if statusCodeFromError(err) == http.StatusTooManyRequests && isCredentialScopedError(err) {
+	status := statusCodeFromError(err)
+	// Gemini-family executors emit a translated error frame before the typed
+	// zero-output failure. The client can cancel between those two deliveries.
+	// A transport error without an HTTP status may just reflect cancellation.
+	if status == http.StatusBadGateway && errorCodeFromError(err) == ErrorCodeTransientTransport && !isCredentialScopedError(err) {
+		return true
+	}
+	if status == http.StatusTooManyRequests && isCredentialScopedError(err) {
 		return true
 	}
 	return isConfirmedCanceledTerminalCredentialError(provider, err)
 }
 
-// recordCanceledUpstreamCooldown keeps an upstream-confirmed cooldown or
-// terminal credential error (RetryAfter, 403 TOS_VIOLATION, or 401/400
-// invalid_grant) when the request context was canceled while the executor was
-// returning, for example because the downstream connection was closed in
-// response to the same upstream error. Plain client cancellations are not
-// recorded.
+// recordCanceledUpstreamCooldown preserves confirmed upstream failures across
+// downstream cancellation. Normal result policy decides whether to cool the
+// credential. A zero-output failure counts as an attempt without a cooldown.
 func (m *Manager) recordCanceledUpstreamCooldown(ctx context.Context, auth *Auth, provider, resultModel, routeModel string, opts cliproxyexecutor.Options, err error, ephemeral bool, executionSeq uint64) {
 	m.recordCanceledUpstreamCooldownWithStateOnly(ctx, auth, provider, resultModel, routeModel, opts, err, ephemeral, executionSeq, false)
 }

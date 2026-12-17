@@ -90,6 +90,8 @@ func normalizedRoutingRuntimeState(cfg *config.Config) routingRuntimeState {
 	}
 
 	switch strings.ToLower(strings.TrimSpace(cfg.Routing.Strategy)) {
+	case "smart-burn":
+		state.strategy = "smart-burn"
 	case "weighted-round-robin", "weightedroundrobin", "wrr":
 		state.strategy = "weighted-round-robin"
 	case "fill-first", "fillfirst", "ff":
@@ -126,6 +128,8 @@ func newRoutingSelector(state routingRuntimeState) coreauth.Selector {
 func newRoutingSelectorWithExisting(state routingRuntimeState, existing coreauth.Selector) coreauth.Selector {
 	var selector coreauth.Selector
 	switch state.strategy {
+	case "smart-burn":
+		selector = &coreauth.SmartBurnSelector{}
 	case "weighted-round-robin":
 		if existingWeighted := coreauth.UnwrapWeightedRoundRobinSelector(existing); existingWeighted != nil {
 			selector = existingWeighted

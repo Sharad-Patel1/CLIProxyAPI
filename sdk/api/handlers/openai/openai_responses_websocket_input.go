@@ -16,6 +16,7 @@ import (
 	"github.com/MoeForge/moego/ojson"
 	"github.com/gorilla/websocket"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/interfaces"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/capture"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 )
@@ -158,6 +159,7 @@ func readResponsesWebsocketInput(ctx context.Context, cancel context.CancelCause
 		defer close(input)
 		for {
 			kind, payload, errRead := conn.ReadMessage()
+			capture.Frame(ctx, "client.request", "", payload, errRead)
 			if errRead != nil {
 				if clientDisconnected != nil && ctx.Err() == nil && (writer == nil || !writer.closing.Load()) {
 					clientDisconnected.Store(true)
